@@ -1,0 +1,43 @@
+[settings]
+experimental = true
+
+[tools]
+node = "22"
+
+[env]
+_.file = { path = ".env", optional = true }
+POB_CMD = "{{config_root}}/.venv/bin/luajit"
+
+[hooks]
+postinstall = '''
+set -eu
+if ! command -v uv >/dev/null; then
+  brew install uv
+fi
+uv sync --locked --inexact --python 3.13
+uv export --locked --no-emit-project --no-hashes > .venv/constraints.txt
+uv pip install --python .venv/bin/python -c .venv/constraints.txt -r webui/backend/requirements.txt
+npm ci --prefix webui/frontend
+
+# Match PoB's Dockerfile. Older LuaJIT builds lack compound assignments and safe navigation.
+rev=2460b3ff93a1c955de3d62cfc825de7d68dc272e
+if [ ! -x "$POB_CMD" ] || [ "$(cat .venv/luajit-rev 2>/dev/null || true)" != "$rev" ]; then
+  src=$(mktemp -d .venv/luajit-src.XXXXXX)
+  git init -q "$src"
+  git -C "$src" fetch --quiet --depth 1 https://github.com/LuaJIT/LuaJIT.git "$rev"
+  git -C "$src" checkout --quiet --detach "$rev"
+  if [ "$(uname -s)" = Darwin ]; then export MACOSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1,2)"; fi
+  make -s -C "$src" -j4 BUILDMODE=static
+  install -m 755 "$src/src/luajit" "$POB_CMD"
+  echo "$rev" > .venv/luajit-rev
+fi
+.venv/bin/python scripts/setup_pob.py --selftest
+'''
+
+[tasks.default]
+description = "Run the PoE2 MCP server over stdio"
+run = ".venv/bin/poe2-mcp"
+
+[tasks.test]
+description = "Run the Python tests"
+run = ".venv/bin/python -m pytest"
